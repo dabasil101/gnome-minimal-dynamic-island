@@ -1,0 +1,46 @@
+.di-island { background-color: #000; spacing: 12px; }
+.di-art { background-size: cover; background-color: #1c1c1e; }
+.di-title { color: #fff; font-weight: bold; font-size: 10pt; }
+.di-artist { color: #a1a1a6; font-size: 9.5pt; }
+.di-source { spacing: 6px; }
+.di-source-icon { icon-size: 14px; }
+.di-source-label { color: #a1a1a6; font-size: 8.5pt; font-weight: bold; }
+.di-btn { padding: 8px; border-radius: 999px; }
+.di-btn:hover { background-color: rgba(255,255,255,0.14); }
+.di-btn:active { background-color: rgba(255,255,255,0.25); }
+.di-btn StIcon { icon-size: 22px; }
+.di-play StIcon { icon-size: 30px; }
+.di-indicators { spacing: 6px; min-height: 26px; }
+.di-chip { padding: 3px 5px; border-radius: 999px; }
+.di-chip:hover { background-color: rgba(255,255,255,0.12); }
+.di-chip-box { spacing: 5px; }
+.di-chip-icon { icon-size: 18px; color: #fff; }
+.di-chip-label { color: #fff; font-weight: bold; font-size: 10pt; font-feature-settings: "tnum"; }
+
+.di-toast { spacing: 8px; padding: 3px 12px 3px 8px !important; min-height: 26px; }
+.di-toast-icon { icon-size: 16px; color: #fff; }
+.di-toast-label { color: #fff; font-weight: bold; font-size: 10pt; max-width: 300px; }
+.di-toast-body {
+    max-height: 38px;
+    margin-top: 2px;
+    line-height: 1.25;
+}
+
+.di-level { height: 8px; border-radius: 4px; background-color: rgba(255,255,255,0.2); }
+.di-level-fill { height: 8px; border-radius: 4px; background-color: #fff; }
+
+#panel { 
+    background-color: transparent !important; 
+    box-shadow: none !important; 
+}
+
+#panel .panel-button,
+#panel .panel-button StIcon,
+#panel .panel-button StLabel { 
+    color: #111111 !important; 
+    text-shadow: 0 0 6px rgba(255, 255, 255, 0.65); 
+}
+
+#panel .workspace-dot { 
+    background-color: #111111 !important; 
+}

@@ -9,7 +9,7 @@
 <img width="500" height="269" alt="image" src="https://github.com/user-attachments/assets/8ea98f0d-ac8b-4940-aafc-eaeee3c50711" />
 
 
-## ✨ Overview
+## Overview
 
 This project transforms the standard GNOME 50 desktop environment into a cohesive, minimalist, macOS-inspired interface. Built on top of [`basskibo/linux_dynamic_island`](https://github.com/basskibo/linux_dynamic_island), this configuration integrates the Dynamic Island directly into a completely transparent top panel, catches system notifications natively, and unifies the styling across media playback, system alerts, and the GNOME Control Center.
 
@@ -22,7 +22,7 @@ This project transforms the standard GNOME 50 desktop environment into a cohesiv
 
 ---
 
-## 🛠️ Setup & Installation
+##  Setup & Installation
 
 ### 1. Prerequisites
 Ensure you have **GNOME Shell** and the **Extension Manager** (or `gnome-extensions` CLI) installed, along with the **User Themes** extension for custom Quick Settings styling:
@@ -56,7 +56,7 @@ notify-send "Zelox Build" "Your production bundle finished compiling with zero w
 
 ---
 
-## ⚠️ Expected Errors & Troubleshooting
+## Expected Errors & Troubleshooting
 
 | Error / Issue | Cause | Resolution |
 | :--- | :--- | :--- |
@@ -68,7 +68,7 @@ notify-send "Zelox Build" "Your production bundle finished compiling with zero w
 
 ---
 
-## 📁 Project Structure
+## Project Structure
 
 ```text
 ~/.local/share/gnome-shell/extensions/dynamic-island@bjagetic/

@@ -22,6 +22,11 @@
       <default>0</default>
       <summary>Minimum island width (px), 0 sizes it to the content, below 0 tightens the resting island</summary>
     </key>
+    <key name="expanded-width" type="i">
+      <range min="0" max="800"/>
+      <default>420</default>
+      <summary>Minimum width of the details view (px), 0 sizes it to the content</summary>
+    </key>
     <key name="art-size" type="i">
       <range min="16" max="40"/>
       <default>26</default>
@@ -77,6 +82,14 @@
     <key name="accent-color" type="s">
       <default>'#ff6a00'</default>
       <summary>Visualizer color (#rrggbb)</summary>
+    </key>
+    <key name="show-idle" type="b">
+      <default>true</default>
+      <summary>Show "Nothing to show" when there is nothing to display</summary>
+    </key>
+    <key name="hide-fullscreen" type="b">
+      <default>true</default>
+      <summary>Hide the floating island while a window is fullscreen</summary>
     </key>
     <key name="show-volume" type="b">
       <default>true</default>

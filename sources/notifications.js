@@ -46,12 +46,19 @@ export class NotificationSource {
             source.icon ||
             'preferences-system-notifications-symbolic';
 
-        // 6 seconds before auto-hiding; hovering pauses dismissal and expands the full message
+        // 6 seconds before auto-hiding; hovering pauses dismissal and expands the full message.
+        // queue: a burst of notifications is shown one after another instead of overwriting each other.
+        // Clicking opens the notification's app; right-click just dismisses it.
         this._island.toast(icon, title, {
             body,
             duration: 6000,
+            queue: true,
             onClick: () => {
-                notification.activate();
+                try {
+                    notification.activate();
+                } catch (e) {
+                    console.warn(`Dynamic Island: could not activate notification: ${e}`);
+                }
             },
         });
 

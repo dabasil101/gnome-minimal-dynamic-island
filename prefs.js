@@ -24,6 +24,7 @@ const ART_BORDERS = [['none', 'None'], ['subtle', 'Subtle'], ['white', 'White'],
 const EXPAND_ON = [['hover', 'Hover'], ['click', 'Click'], ['both', 'Hover or click']];
 
 const FEATURES = [
+    ['show-idle', 'Idle message ("Nothing to show")'],
     ['show-volume', 'Volume and brightness'],
     ['show-battery', 'Charger'],
     ['show-recording', 'Screen recording'],
@@ -65,6 +66,19 @@ export default class DynamicIslandPrefs extends ExtensionPreferences {
         });
         settings.bind('text-width', textWidth, 'value', Gio.SettingsBindFlags.DEFAULT);
 
+        const expandedWidth = new Adw.SpinRow({
+            title: 'Details width',
+            subtitle: 'Minimum width of the expanded island in pixels, 0 fits the content',
+            adjustment: new Gtk.Adjustment({lower: 0, upper: 800, step_increment: 10, page_increment: 50}),
+        });
+        settings.bind('expanded-width', expandedWidth, 'value', Gio.SettingsBindFlags.DEFAULT);
+
+        const hideFullscreen = new Adw.SwitchRow({
+            title: 'Hide in fullscreen',
+            subtitle: 'The floating island steps aside for fullscreen video and games',
+        });
+        settings.bind('hide-fullscreen', hideFullscreen, 'active', Gio.SettingsBindFlags.DEFAULT);
+
         group.add(position);
         group.add(margin);
         const expandOn = new Adw.ComboRow({
@@ -77,7 +91,9 @@ export default class DynamicIslandPrefs extends ExtensionPreferences {
 
         group.add(width);
         group.add(textWidth);
+        group.add(expandedWidth);
         group.add(expandOn);
+        group.add(hideFullscreen);
         page.add(group);
 
         const cover = new Adw.PreferencesGroup({title: 'Cover art'});

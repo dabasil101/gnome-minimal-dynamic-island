@@ -10,6 +10,8 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const BAR_W = 170;
 const SPACING = 12;
+const SWIPE_DISTANCE = 45;   // px of sideways drag that switches player
+const MAX_QUEUE = 5;         // notifications waiting for their turn
 
 const ART_RADIUS = {
     circle: size => size / 2,
@@ -37,6 +39,9 @@ function buildLayouts(settings) {
         compact,
         // Slimmer resting island so it fits inside the top bar, a bigger cover eats into the padding first
         panelCompact: {...compact, padding: [panelPad, Math.max(0, 12 - tighten), panelPad, 3]},
+        // "Nothing to show" pill: no cover, so the padding is even on both sides
+        idle: {...compact, padding: [5, 14, 5, 14]},
+        panelIdle: {...compact, padding: [panelPad, 12, panelPad, 12]},
         expanded: {radius: 30, padding: [12, 16, 12, 12], spacing: SPACING, artSize: big, artRadius: radius(big, ART_RADIUS.rounded), expanded: true},
     };
 }
@@ -117,7 +122,22 @@ class Island extends St.BoxLayout {
         this._indicators = new Map();
         this._toastActive = false;
         this._toastId = 0;
+        this._toastQueue = [];
+        this._toastCurrent = null;
+        this._toastClick = null;
         this._hoverId = 0;
+        this._entries = [];          // every player with something to show: {player, busName, source}
+        this._selected = null;       // the player the island is showing
+        this._lastPreferred = null;
+        this._idleShown = false;
+        this._pressX = null;
+        this._dragged = false;
+        this._scrollDelta = 0;
+        this._lastScroll = 0;
+        this._progressId = 0;
+        this._trackLength = 0;
+        this._busName = null;
+        this._actions = new Map();   // clickable actor -> callback (controls, chips), activated in the release handler
         this._timeline = null;
         this._layouts = buildLayouts(settings);
         this._layout = this._layouts.compact;
@@ -152,6 +172,17 @@ class Island extends St.BoxLayout {
         this._artist.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         this._text.add_child(this._title);
         this._text.add_child(this._artist);
+
+        // Track position (details view only)
+        this._progress = new St.Widget({style_class: 'di-progress', visible: false, x_expand: true, layout_manager: new Clutter.BinLayout()});
+        this._progressFill = new St.Widget({style_class: 'di-progress-fill', width: 0, x_align: Clutter.ActorAlign.START});
+        this._progress.add_child(this._progressFill);
+        this._text.add_child(this._progress);
+        this._styleProgress();
+
+        // One dot per player, the active one is stretched (swipe to change)
+        this._dots = new St.BoxLayout({style_class: 'di-dots', visible: false, x_align: Clutter.ActorAlign.CENTER});
+        this._text.add_child(this._dots);
         this.add_child(this._text);
         this.add_child(this._notch);
 
@@ -211,6 +242,10 @@ class Island extends St.BoxLayout {
         this._toastBox.add_child(this._toastText);
         this.add_child(this._toastBox);
 
+        this._idleBox = new St.BoxLayout({visible: false, y_align: Clutter.ActorAlign.CENTER});
+        this._idleBox.add_child(new St.Label({style_class: 'di-idle-label', text: 'Nothing to show', y_align: Clutter.ActorAlign.CENTER, y_expand: true}));
+        this.add_child(this._idleBox);
+
         this._place();
         this._applyGeometry(this._compact());
 
@@ -219,6 +254,7 @@ class Island extends St.BoxLayout {
         this.connect('notify::height', () => this._reposition());
         this.connect('destroy', () => this._onDestroy());
         Main.layoutManager.connectObject('monitors-changed', () => this._reposition(), this);
+        global.display.connectObject('in-fullscreen-changed', () => this._refresh(), this);
         settings.connectObject(
             'changed::position', () => this._place(),
             'changed::eq-style', () => this._setEqStyle(),
@@ -230,8 +266,12 @@ class Island extends St.BoxLayout {
             'changed::art-compact', () => this._refresh(),
             'changed::art-spin', () => this._syncSpin(),
             'changed::text-width', () => this._refresh(),
+            'changed::expanded-width', () => this._refresh(),
+            'changed::show-idle', () => this._refresh(),
+            'changed::hide-fullscreen', () => this._refresh(),
             'changed::accent-color', () => {
                 this._accent = accentGradient(settings.get_string('accent-color'));
+                this._styleProgress();
                 this._eq.queue_repaint();
                 this._applyGeometry(this._geometry);
             },
@@ -248,6 +288,9 @@ class Island extends St.BoxLayout {
             GLib.source_remove(this._hoverId);
         this._timeline?.stop();
         this._artCancellable.cancel();
+        if (this._progressId)
+            GLib.source_remove(this._progressId);
+        global.display.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
         this._settings.disconnectObject(this);
         Main.panel.statusArea.dateMenu?.container.disconnectObject(this);
@@ -279,7 +322,10 @@ class Island extends St.BoxLayout {
     }
 
     _compact() {
-        return this._slot ? this._layouts.panelCompact : this._layouts.compact;
+        const layouts = this._layouts;
+        if (this._idleShown)
+            return this._slot ? layouts.panelIdle : layouts.idle;
+        return this._slot ? layouts.panelCompact : layouts.compact;
     }
 
     _updateLayouts() {
@@ -365,78 +411,291 @@ class Island extends St.BoxLayout {
             this._slot.ease({width: this._shown ? this._restWidth : 0, duration: 300, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
     }
 
-    vfunc_button_release_event(event) {
+    // The callback of the control or chip under this actor, if any
+    _actionAt(actor) {
+        for (let a = actor; a && a !== this; a = a.get_parent()) {
+            const action = this._actions.get(a);
+            if (action)
+                return action;
+        }
+        return null;
+    }
+
+    _canSwipe() {
+        return this._expanded && !this._toastActive && this._entries.length > 1;
+    }
+
+    // Puts a dragged island back where it was
+    _endDrag(snap) {
+        const dragged = this._dragged;
+        this._pressX = null;
+        this._dragged = false;
+        if (snap && dragged) {
+            for (const actor of [this._text, this._art])
+                actor.ease({translation_x: 0, duration: 220, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+        }
+    }
+
+    vfunc_button_press_event(event) {
         if (event.get_button() !== Clutter.BUTTON_PRIMARY)
             return Clutter.EVENT_PROPAGATE;
+        this._pressX = event.get_coords()[0];
+        this._dragged = false;
+        return Clutter.EVENT_STOP;
+    }
+
+    // Dragging sideways in the details view moves the content with the pointer (rubber band)
+    vfunc_motion_event(event) {
+        if (this._pressX === null || !this._canSwipe())
+            return Clutter.EVENT_PROPAGATE;
+        const dx = event.get_coords()[0] - this._pressX;
+        if (Math.abs(dx) > 6)
+            this._dragged = true;
+        if (this._dragged) {
+            this._text.translation_x = dx * 0.35;
+            this._art.translation_x = dx * 0.35;
+        }
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    // Two-finger swipe on a touchpad (or a horizontal wheel) switches player too
+    vfunc_scroll_event(event) {
+        if (!this._canSwipe())
+            return Clutter.EVENT_PROPAGATE;
+        const direction = event.get_scroll_direction();
+        const D = Clutter.ScrollDirection;
+        let step = 0;
+        if (direction === D.SMOOTH) {
+            const [dx, dy] = event.get_scroll_delta();
+            if (Math.abs(dx) <= Math.abs(dy))
+                return Clutter.EVENT_PROPAGATE;
+            this._scrollDelta += dx;
+            if (Math.abs(this._scrollDelta) > 8)
+                step = Math.sign(this._scrollDelta);
+        } else if (direction === D.RIGHT || direction === D.DOWN) {
+            step = 1;
+        } else if (direction === D.LEFT || direction === D.UP) {
+            step = -1;
+        }
+        if (step) {
+            this._scrollDelta = 0;
+            const now = GLib.get_monotonic_time() / 1000;
+            if (now - this._lastScroll > 400) {
+                this._lastScroll = now;
+                this._cycle(step);
+            }
+        }
+        return Clutter.EVENT_STOP;
+    }
+
+    vfunc_button_release_event(event) {
+        const button = event.get_button();
+        const dx = this._pressX === null ? 0 : event.get_coords()[0] - this._pressX;
+        const dragged = this._dragged;
+        const swipe = dragged && this._canSwipe() && Math.abs(dx) >= SWIPE_DISTANCE;
+        this._endDrag(!swipe);
+
+        // Swipe left = next player, swipe right = previous
+        if (swipe) {
+            this._cycle(dx < 0 ? 1 : -1);
+            return Clutter.EVENT_STOP;
+        }
+        if (dragged)
+            return Clutter.EVENT_STOP;
+
+        if (button === Clutter.BUTTON_SECONDARY && this._toastActive) {
+            this._dismissToast();
+            return Clutter.EVENT_STOP;
+        }
+        if (button === Clutter.BUTTON_MIDDLE) {
+            if (!this._toastActive)
+                this._player?.playPause();
+            return Clutter.EVENT_STOP;
+        }
+        if (button !== Clutter.BUTTON_PRIMARY)
+            return Clutter.EVENT_PROPAGATE;
+
+        // Play/pause/next/previous and the recording chip
+        const action = this._actionAt(event.get_source());
+        if (action) {
+            action();
+            return Clutter.EVENT_STOP;
+        }
+
+        // A toast owns the click: a notification opens its app, volume/charger just close.
+        // (It used to fall through to the player, which is why notifications opened the music app.)
+        if (this._toastActive) {
+            const click = this._toastClick;
+            this._dismissToast();
+            click?.();
+            return Clutter.EVENT_STOP;
+        }
         // First click opens the details, the next one opens the player
         if (!this._expanded && this._hasMusic && this._settings.get_string('expand-on') !== 'hover') {
             this._setExpanded(true);
             return Clutter.EVENT_STOP;
         }
-        this._player?.raise();
+        if (this._hasMusic)
+            this._player?.raise();
         return Clutter.EVENT_STOP;
     }
 
     _button(name, callback) {
-        const button = new St.Button({style_class: 'di-btn', child: new St.Icon({gicon: icon(name)})});
-        button.connect('clicked', callback);
+        // A plain actor, not St.Button: its own 'clicked' never reached us on GNOME 50, so the island activates it
+        const button = new St.Bin({style_class: 'di-btn', reactive: true, track_hover: true, child: new St.Icon({gicon: icon(name)})});
+        this._actions.set(button, callback);
         return button;
     }
 
-    // source is the app playing: {name, icon}
-    setPlayer(player, source) {
+    // entries: every player with something to show, [{player, busName, source: {name, icon}}].
+    // preferred is the player that most recently started playing; it takes over the island
+    // unless you picked another one by swiping.
+    setPlayers(entries, preferred) {
+        try {
+            this._setPlayers(entries, preferred);
+        } catch (e) {
+            console.error(`Dynamic Island: showing the player failed: ${e}\n${e.stack}`);
+        }
+    }
+
+    _setPlayers(entries, preferred) {
+        this._entries = entries;
+        const has = p => !!p && entries.some(e => e.player === p);
+        if (preferred !== this._lastPreferred) {
+            this._lastPreferred = preferred;
+            if (has(preferred))
+                this._selected = preferred;
+        }
+        if (!has(this._selected))
+            this._selected = (has(preferred) ? preferred : entries[0]?.player) ?? null;
+        this._applySelected(0);
+    }
+
+    // step: +1 next player, -1 previous
+    _cycle(step) {
+        const count = this._entries.length;
+        if (count < 2)
+            return;
+        const index = this._entries.findIndex(e => e.player === this._selected);
+        this._selected = this._entries[(index + step + count) % count].player;
+        this._applySelected(step);
+    }
+
+    // dir is the swipe direction, it decides which way the content slides
+    _applySelected(dir) {
+        const entry = this._entries.find(e => e.player === this._selected);
+        const player = entry?.player ?? null;
+        const switched = player !== this._player;
         this._player = player;
+        this._busName = entry?.busName ?? null;
         this._hasMusic = !!player && !!player.trackTitle && player.status !== 'Stopped';
         if (this._hasMusic) {
             this._playButton.child.gicon = icon(player.status === 'Playing' ? 'pause' : 'play');
-            this._sourceIcon.gicon = toGicon(source.icon);
-            this._sourceLabel.text = source.name;
-            this._source.visible = this._expanded && !!source.name;
+            this._sourceIcon.gicon = toGicon(entry.source.icon);
+            this._sourceLabel.text = entry.source.name;
+            this._source.visible = this._expanded && !!entry.source.name;
             const key = `${player.trackTitle}\n${player.trackArtists.join(', ')}\n${player.trackCoverUrl}`;
             if (key !== this._trackKey) {
                 this._trackKey = key;
-                this._swapTrack(player);
+                this._swapTrack(player, switched ? dir : 0);
             }
         }
+        this._updateDots();
         this._refresh();
         this._syncSpin();
         this._tickEq();
     }
 
-    // Temporary takeover of the island (volume, brightness, charger, Bluetooth)
-    // toast(icon, text, {level = null, color = null, duration = 2500} = {}) {
-    //     this._toastIcon.gicon = toGicon(icon);
-    //     this._toastIcon.style = color ? `color: ${color};` : null;
-    //     this._toastLabel.text = text;
-    //     this._toastLabel.visible = !!text;
-    //     this._toastBar.visible = level !== null;
-    //     if (level !== null) {
-    //         this._toastFill.ease({
-    //             width: Math.round(BAR_W * Math.max(0, Math.min(level, 1))),
-    //             duration: 120,
-    //             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-    //         });
-    //     }
+    _updateDots() {
+        const count = this._entries.length;
+        const index = Math.max(0, this._entries.findIndex(e => e.player === this._selected));
+        if (this._dots.get_n_children() !== count) {
+            this._dots.destroy_all_children();
+            for (let i = 0; i < count; i++)
+                this._dots.add_child(new St.Widget({style_class: 'di-dot'}));
+        }
+        this._dots.get_children().forEach((dot, i) => {
+            if (i === index)
+                dot.add_style_class_name('di-dot-active');
+            else
+                dot.remove_style_class_name('di-dot-active');
+        });
+    }
 
-    //     const wasActive = this._toastActive;
-    //     this._toastActive = true;
-    //     if (this._toastId)
-    //         GLib.source_remove(this._toastId);
-    //     this._toastId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, duration, () => {
-    //         this._toastId = 0;
-    //         this._toastActive = false;
-    //         this._refresh();
-    //         return GLib.SOURCE_REMOVE;
-    //     });
-    //     this._refresh();
-    //     if (!wasActive) {
-    //         this._toastBox.opacity = 0;
-    //         this._toastBox.ease({opacity: 255, duration: 250, delay: 100, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
-    //     }
-    // }
+    _styleProgress() {
+        this._progressFill.style = `background-color: ${this._settings.get_string('accent-color')};`;
+    }
 
-    // Temporary takeover of the island (volume, brightness, charger, Bluetooth, notifications)
-    toast(icon, text, {level = null, color = null, duration = 2500, body = ''} = {}) {
+    // ── track position ──
+    _lengthOf(player) {
+        return player?.length ?? 0;
+    }
+
+    // Polls the position only while the bar is on screen and the player is playing
+    _syncProgress() {
+        if (!this._progress.visible) {
+            if (this._progressId) {
+                GLib.source_remove(this._progressId);
+                this._progressId = 0;
+            }
+            return;
+        }
+        this._pollPosition();
+        const playing = this._player?.status === 'Playing';
+        if (playing && !this._progressId) {
+            this._progressId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => {
+                this._pollPosition();
+                return GLib.SOURCE_CONTINUE;
+            });
+        } else if (!playing && this._progressId) {
+            GLib.source_remove(this._progressId);
+            this._progressId = 0;
+        }
+    }
+
+    _pollPosition() {
+        if (!this._busName || !this._trackLength)
+            return;
+        Gio.DBus.session.call(this._busName, '/org/mpris/MediaPlayer2', 'org.freedesktop.DBus.Properties', 'Get',
+            new GLib.Variant('(ss)', ['org.mpris.MediaPlayer2.Player', 'Position']), new GLib.VariantType('(v)'),
+            Gio.DBusCallFlags.NONE, 500, this._artCancellable, (connection, res) => {
+                try {
+                    const position = Number(connection.call_finish(res).deepUnpack()[0].deepUnpack());
+                    const fraction = Math.max(0, Math.min(position / this._trackLength, 1));
+                    this._progressFill.ease({
+                        width: Math.round(this._progress.width * fraction),
+                        duration: this._player?.status === 'Playing' ? 950 : 150,
+                        mode: Clutter.AnimationMode.LINEAR,
+                    });
+                } catch (e) {
+                    // Player without a Position property, closed, or the island is gone
+                }
+            });
+    }
+
+    // ── toasts ──
+    // Temporary takeover of the island (volume, charger, Bluetooth, notifications).
+    // opts: {level, color, duration, body, onClick, queue, sweep}
+    //   queue: wait behind the toast on screen instead of replacing it (notifications)
+    //   sweep: the level bar fills from the right edge to the left (charger)
+    toast(icon, text, opts = {}) {
+        if (this._toastActive) {
+            if (opts.queue) {
+                if (this._toastQueue.length < MAX_QUEUE)
+                    this._toastQueue.push([icon, text, opts]);
+                return;
+            }
+            // Quick toasts cut in front, a notification they interrupt comes back afterwards
+            if (this._toastCurrent?.queue)
+                this._toastQueue.unshift(this._toastCurrent.args);
+        }
+        this._showToast(icon, text, opts, false);
+    }
+
+    _showToast(icon, text, opts, fade) {
+        const {level = null, color = null, duration = 2500, body = '', onClick = null, queue = false, sweep = false} = opts;
+        this._toastCurrent = {args: [icon, text, opts], queue};
+        this._toastClick = onClick;
         this._toastIcon.gicon = toGicon(icon);
         this._toastIcon.style = color ? `color: ${color};` : null;
         this._toastLabel.text = text;
@@ -444,13 +703,17 @@ class Island extends St.BoxLayout {
         this._toastBody.text = body;
         this._toastBar.visible = level !== null;
         if (level !== null) {
-            this._toastFill.ease({
-                width: Math.round(BAR_W * Math.max(0, Math.min(level, 1))),
-                duration: 120,
-                mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-            });
-        }
-
+          const width = Math.round(BAR_W * Math.max(0, Math.min(level, 1)));
+          this._toastFill.remove_all_transitions();
+          this._toastFill.style = color ? `background-color: ${color};` : null;
+          this._toastFill.x_align = sweep ? Clutter.ActorAlign.END : Clutter.ActorAlign.START;
+          if (sweep) {
+              this._toastFill.width = 0;
+              this._toastFill.ease({width, duration: 750, delay: 200, mode: Clutter.AnimationMode.EASE_OUT_CUBIC});
+          } else {
+              this._toastFill.ease({width, duration: 120, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+          }
+      }
         const wasActive = this._toastActive;
         this._toastActive = true;
         if (this._toastId)
@@ -459,22 +722,46 @@ class Island extends St.BoxLayout {
             if (this.hover)
                 return GLib.SOURCE_CONTINUE;
             this._toastId = 0;
-            this._toastActive = false;
-            this._expanded = false;
-            this._refresh();
+            this._finishToast();
             return GLib.SOURCE_REMOVE;
         });
         this._refresh();
-        if (!wasActive) {
+        if (!wasActive || fade) {
             this._toastBox.opacity = 0;
             this._toastBox.ease({opacity: 255, duration: 250, delay: 100, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
         }
     }
+
+    // Next waiting notification, or back to the island
+    _finishToast() {
+        this._toastCurrent = null;
+        this._toastClick = null;
+        const next = this._toastQueue.shift();
+        if (next) {
+            this._showToast(...next, true);
+            return;
+        }
+        this._toastActive = false;
+        this._expanded = false;
+        this._refresh();
+    }
+
+    _dismissToast() {
+        if (!this._toastActive)
+            return;
+        if (this._toastId) {
+            GLib.source_remove(this._toastId);
+            this._toastId = 0;
+        }
+        this._finishToast();
+    }
+
     // Small persistent indicator (screen recording, download progress); null removes it
     setIndicator(key, opts) {
         let chip = this._indicators.get(key);
         if (!opts) {
             if (chip) {
+                this._actions.delete(chip);
                 chip.destroy();
                 this._indicators.delete(key);
                 this._refresh();
@@ -483,12 +770,12 @@ class Island extends St.BoxLayout {
         }
         const added = !chip;
         if (added) {
-            chip = new St.Button({style_class: 'di-chip', can_focus: false, reactive: !!opts.onClick});
+            chip = new St.Bin({style_class: 'di-chip', reactive: !!opts.onClick, track_hover: !!opts.onClick});
             chip.set_child(new St.BoxLayout({style_class: 'di-chip-box'}));
             chip.child.add_child(new St.Icon({style_class: 'di-chip-icon'}));
             chip.child.add_child(new St.Label({style_class: 'di-chip-label', y_align: Clutter.ActorAlign.CENTER}));
             if (opts.onClick)
-                chip.connect('clicked', opts.onClick);
+                this._actions.set(chip, opts.onClick);
             this._indicatorBox.add_child(chip);
             this._indicators.set(key, chip);
         }
@@ -501,29 +788,27 @@ class Island extends St.BoxLayout {
             this._refresh();
     }
 
-    // Shows/hides each part for the current state, springing the island to its new size
-    // _refresh() {
-    //     const hasIndicators = this._indicators.size > 0;
-    //     this._morph(() => {
-    //         const music = this._hasMusic && !this._toastActive;
-    //         const expanded = music && this._expanded;
-    //         const notch = this._isNotch() && !expanded;
-    //         this._art.visible = music && (expanded || this._settings.get_boolean('art-compact'));
-    //         this._text.visible = music && !notch;
-    //         this._notch.visible = notch;
-    //         this._artist.visible = expanded;
-    //         this._source.visible = expanded && !!this._sourceLabel.text;
-    //         this._controls.visible = expanded;
-    //         this._eq.visible = music && !expanded;
-    //         this._indicatorBox.visible = !this._toastActive && hasIndicators;
-    //         this._toastBox.visible = this._toastActive;
-    //     });
-    //     this._setShown(this._hasMusic || hasIndicators || this._toastActive);
-    //     this._fitSlot();
-    // }
+    _canExpand() {
+        return this._hasMusic || (this._toastActive && !!this._toastBody.text);
+    }
+
+    // Longest title the island may show, capped to a share of the screen so it never gets absurdly wide
+    _textWidth() {
+        const monitor = Main.layoutManager.primaryMonitor;
+        return Math.min(this._settings.get_int('text-width'), Math.round((monitor?.width ?? 1920) * 0.4));
+    }
+
     // Shows/hides each part for the current state, springing the island to its new size
     _refresh() {
         const hasIndicators = this._indicators.size > 0;
+        // "Nothing to show" (never in notch mode: there the island simply hides)
+        const idle = !this._hasMusic && !hasIndicators && !this._toastActive &&
+            this._settings.get_boolean('show-idle') && !this._isNotch();
+        this._idleShown = idle;
+        // The floating island steps aside for fullscreen video and games
+        const covered = !this._slot && this._settings.get_boolean('hide-fullscreen') &&
+            !!Main.layoutManager.primaryMonitor?.inFullscreen;
+        this._trackLength = this._lengthOf(this._player);
         this._morph(() => {
             const music = this._hasMusic && !this._toastActive;
             const hasToastBody = this._toastActive && !!this._toastBody.text;
@@ -534,16 +819,19 @@ class Island extends St.BoxLayout {
             this._notch.visible = notch;
             this._artist.visible = music && expanded;
             this._source.visible = music && expanded && !!this._sourceLabel.text;
+            this._progress.visible = music && expanded && this._trackLength > 0;
+            this._dots.visible = music && expanded && this._entries.length > 1;
             this._controls.visible = music && expanded;
             this._eq.visible = music && !expanded;
+            this._idleBox.visible = idle;
             this._indicatorBox.visible = !this._toastActive && hasIndicators;
             this._toastBox.visible = this._toastActive;
             this._toastBody.visible = hasToastBody && expanded;
-            // this._toastText.style = expanded ? 'max-width: 340px;' : `max-width: ${this._settings.get_int('text-width')}px;`;
-            this._toastText.style = expanded ? 'max-width: 360px;' : `max-width: ${this._settings.get_int('text-width')}px;`;
+            this._toastText.style = expanded ? 'max-width: 360px;' : `max-width: ${this._textWidth()}px;`;
         });
-        this._setShown(this._hasMusic || hasIndicators || this._toastActive);
+        this._setShown((this._hasMusic || hasIndicators || this._toastActive || idle) && !covered);
         this._fitSlot();
+        this._syncProgress();
     }
 
     _setShown(shown) {
@@ -567,6 +855,8 @@ class Island extends St.BoxLayout {
     }
 
     _onHover() {
+        if (!this.hover)
+            this._endDrag(true);
         // Small hover intent delay so passing the mouse over the island doesn't make it jump
         if (this._hoverId)
             GLib.source_remove(this._hoverId);
@@ -587,14 +877,14 @@ class Island extends St.BoxLayout {
     }
 
     _setExpanded(expanded) {
-        if (expanded === this._expanded)
+        if (expanded === this._expanded || (expanded && !this._canExpand()))
             return;
         this._expanded = expanded;
         this._refresh();
         if (!this._hasMusic || this._toastActive)
             return;
         // Newly revealed content fades in once the island has started growing
-        for (const actor of expanded ? [this._source, this._artist, this._controls] : [this._eq]) {
+        for (const actor of expanded ? [this._source, this._artist, this._progress, this._dots, this._controls] : [this._eq]) {
             actor.opacity = 0;
             actor.ease({opacity: 255, duration: 250, delay: 120, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
         }
@@ -656,8 +946,16 @@ class Island extends St.BoxLayout {
         const top = px(geometry.topRadius ?? geometry.radius);
         const bottom = px(geometry.radius);
         // Width 0 = size to content, below 0 is handled by the layouts; music layouts only, toasts keep their own size
-        const minWidth = this._hasMusic && !this._toastActive ? this._settings.get_int('width') : 0;
-        this._text.style = `max-width: ${this._settings.get_int('text-width')}px;`;
+        // Music keeps a minimum width; the details view has its own so switching tracks/players doesn't resize it
+        const music = this._hasMusic && !this._toastActive;
+        const minWidth = !music ? 0 : geometry.expanded ? this._settings.get_int('expanded-width') : this._settings.get_int('width');
+        this._text.style = `max-width: ${this._textWidth()}px;`;
+        // Collapsed, every state (music, notification, charger, idle, indicators) is as tall as the cover,
+        // so the island only ever changes width. Only the details view grows taller.
+        const row = geometry.expanded ? 0 : Math.round(geometry.artSize);
+        this._toastBox.style = `min-height: ${row}px;`;
+        this._indicatorBox.style = `min-height: ${row}px;`;
+        this._idleBox.style = `min-height: ${row}px;`;
         this.style = `border-radius: ${top} ${top} ${bottom} ${bottom}; padding: ${geometry.padding.map(px).join(' ')};` +
             ` spacing: ${px(geometry.spacing)};` + (minWidth > 0 ? ` min-width: ${minWidth}px;` : '');
         const artSize = Math.round(geometry.artSize);
@@ -668,42 +966,53 @@ class Island extends St.BoxLayout {
             this.set_size(Math.round(width), Math.round(height));
     }
 
-    _swapTrack(player) {
+    // dir 0: new track slides up. dir ±1: player switch, content slides sideways
+    _swapTrack(player, dir = 0) {
         const apply = () => this._morph(() => {
             this._title.text = player.trackTitle;
             this._artist.text = player.trackArtists.join(', ');
             this._setArt(player.trackCoverUrl);
         });
         if (!this._shown || !this._text.visible) {
+            this._text.translation_x = 0;
+            this._art.translation_x = 0;
             apply();
             return;
         }
 
-        // Old track slides up and fades, new one slides in from below
+        const shift = dir * 28;
         this._text.ease({
             opacity: 0,
-            translation_y: -8,
+            ...(dir ? {translation_x: -shift} : {translation_y: -8}),
             duration: 160,
             mode: Clutter.AnimationMode.EASE_IN_QUAD,
             onComplete: () => {
                 apply();
-                this._text.translation_y = 8;
-                this._text.ease({opacity: 255, translation_y: 0, duration: 380, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+                if (dir)
+                    this._text.translation_x = shift;
+                else
+                    this._text.translation_y = 8;
+                this._text.ease({opacity: 255, translation_x: 0, translation_y: 0, duration: 380, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
             },
         });
         this._art.ease({
             scale_x: 0.6,
             scale_y: 0.6,
             opacity: 0,
+            translation_x: -shift,
             duration: 160,
             mode: Clutter.AnimationMode.EASE_IN_QUAD,
-            onComplete: () => this._art.ease({
-                scale_x: 1,
-                scale_y: 1,
-                opacity: 255,
-                duration: 500,
-                mode: Clutter.AnimationMode.EASE_OUT_BACK,
-            }),
+            onComplete: () => {
+                this._art.translation_x = shift;
+                this._art.ease({
+                    scale_x: 1,
+                    scale_y: 1,
+                    opacity: 255,
+                    translation_x: 0,
+                    duration: 500,
+                    mode: Clutter.AnimationMode.EASE_OUT_BACK,
+                });
+            },
         });
     }
 
@@ -869,11 +1178,9 @@ class Island extends St.BoxLayout {
             x = monitor.x + margin;
         else if (horizontal === 'right')
             x = monitor.x + monitor.width - this.width - margin;
-      const y = vertical === 'top'
+        const y = vertical === 'top'
             ? monitor.y + margin
             : monitor.y + monitor.height - this.height - margin;
-            // ? monitor.y + Main.panel.height + margin
-            // : monitor.y + monitor.height - this.height - margin;
         this.set_position(x, y);
     }
 });

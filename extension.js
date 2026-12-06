@@ -9,7 +9,7 @@ import {ProgressSource} from './sources/progress.js';
 import {RecordingSource} from './sources/recording.js';
 import {NotificationSource} from './sources/notifications.js';
 
-const SOURCES = [MediaSource, BatterySource, RecordingSource, BluetoothSource, ProgressSource, NotificationSource];
+const SOURCES = [MediaSource, OsdSource, BatterySource, RecordingSource, BluetoothSource, ProgressSource, NotificationSource];
 
 export default class DynamicIslandExtension extends Extension {
     enable() {

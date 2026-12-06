@@ -10,14 +10,14 @@
 .di-btn:active { background-color: rgba(255,255,255,0.25); }
 .di-btn StIcon { icon-size: 22px; }
 .di-play StIcon { icon-size: 30px; }
-.di-indicators { spacing: 6px; min-height: 26px; }
+.di-indicators { spacing: 6px; }
 .di-chip { padding: 3px 5px; border-radius: 999px; }
 .di-chip:hover { background-color: rgba(255,255,255,0.12); }
 .di-chip-box { spacing: 5px; }
 .di-chip-icon { icon-size: 18px; color: #fff; }
 .di-chip-label { color: #fff; font-weight: bold; font-size: 10pt; font-feature-settings: "tnum"; }
 
-.di-toast { spacing: 8px; padding: 3px 12px 3px 8px !important; min-height: 26px; }
+.di-toast { spacing: 8px; padding: 0 12px 0 8px !important; }
 .di-toast-icon { icon-size: 16px; color: #fff; }
 .di-toast-label { color: #fff; font-weight: bold; font-size: 10pt; max-width: 300px; }
 .di-toast-body {
@@ -28,6 +28,15 @@
 
 .di-level { height: 8px; border-radius: 4px; background-color: rgba(255,255,255,0.2); }
 .di-level-fill { height: 8px; border-radius: 4px; background-color: #fff; }
+
+.di-idle-label { color: #8e8e93; font-weight: bold; font-size: 9.5pt; }
+
+.di-progress { height: 3px; border-radius: 2px; background-color: rgba(255,255,255,0.18); margin-top: 6px; }
+.di-progress-fill { height: 3px; border-radius: 2px; background-color: #fff; }
+
+.di-dots { spacing: 5px; margin-top: 6px; height: 6px; }
+.di-dot { width: 6px; height: 6px; border-radius: 3px; background-color: rgba(255,255,255,0.28); }
+.di-dot-active { width: 16px; background-color: #fff; }
 
 #panel { 
     background-color: transparent !important; 
